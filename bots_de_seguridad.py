@@ -1,15 +1,16 @@
 import discord
 from discord.ext import commands
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
+import os  # 🔑 Importamos os para leer variables de entorno
 
 # =======================
 # CONFIGURACIÓN
 # =======================
-OWNER_ID = 1188003926818168942  # Tu ID
-TOKEN = "TU_TOKEN_AQUI"  # Pon tu token real
+OWNER_ID = 1188003926818168942
+TOKEN = os.getenv("MTQ2ODgwMDUyMjY1MDc4Mzc3NA.Gm38vi.F9QRQou_u2fD8hL70xBjamc3adQO_dyUYeqP7A")  # 🔑 Ahora el token se lee desde la variable de entorno
 MESSAGE_LIMIT = 5
-PERIOD_SECONDS = 300  # 5 minutos
+PERIOD_SECONDS = 300
 MAX_STRIKES = 2
 
 # =======================
@@ -19,6 +20,7 @@ intents = discord.Intents.default()
 intents.members = True
 intents.guilds = True
 intents.message_content = True
+
 bot = commands.Bot(command_prefix='!', intents=intents)
 
 # =======================
@@ -40,7 +42,7 @@ async def enact_ban(guild, target_user_id, reason):
     try:
         user = await bot.fetch_user(target_user_id)
         await guild.ban(user, reason=reason, delete_message_days=0)
-        print(f"[BAN] {user} por {reason}")
+        print(f"[BAN] {user} | {reason}")
     except Exception as e:
         print(f"[ERROR BAN] {e}")
     finally:
@@ -58,14 +60,16 @@ async def on_ready():
     print(f"{bot.user} activo. Protección total iniciada.")
 
 # -----------------------
-# SPAM (strikes)
+# SPAM
 # -----------------------
 @bot.event
 async def on_message(message):
     if message.author.bot:
         return
+
     uid = message.author.id
     now = datetime.utcnow()
+
     if uid not in WHITELIST:
         if uid not in message_log:
             message_log[uid] = [1, now]
@@ -80,7 +84,10 @@ async def on_message(message):
                     if strikes[uid] >= MAX_STRIKES:
                         await enact_ban(message.guild, uid, "Spam sin whitelist")
                     else:
-                        await message.channel.send(f"⚠️ {message.author.mention} STRIKE")
+                        await message.channel.send(
+                            f"⚠️ {message.author.mention} STRIKE ({strikes[uid]}/{MAX_STRIKES})"
+                        )
+
     await bot.process_commands(message)
 
 # -----------------------
@@ -93,28 +100,24 @@ async def check_action(guild, action_type, target_id):
         "role_create": discord.AuditLogAction.role_create,
         "role_delete": discord.AuditLogAction.role_delete
     }
-    action = action_map[action_type]
+
     try:
-        async for entry in guild.audit_logs(limit=10, action=action):
-            if getattr(entry.target, 'id', None) == target_id:
+        async for entry in guild.audit_logs(limit=10, action=action_map[action_type]):
+            if getattr(entry.target, "id", None) == target_id:
                 user = entry.user
                 if user.id not in WHITELIST:
-                    # Borrar canal o rol
                     if "channel" in action_type:
                         channel = guild.get_channel(target_id)
                         if channel:
-                            try: await channel.delete(reason="Creación sin whitelist")
-                            except: pass
+                            await channel.delete(reason="Creación sin whitelist")
                     if "role" in action_type:
                         role = discord.utils.get(guild.roles, id=target_id)
                         if role:
-                            try: await role.delete(reason="Creación sin whitelist")
-                            except: pass
-                    # BAN al usuario
+                            await role.delete(reason="Creación sin whitelist")
                     await enact_ban(guild, user.id, f"{action_type} sin whitelist")
                 break
     except Exception as e:
-        print(f"[ERROR] {e}")
+        print(f"[ERROR AUDIT] {e}")
 
 @bot.event
 async def on_guild_channel_create(channel):
@@ -139,53 +142,47 @@ async def on_guild_role_delete(role):
 async def on_member_join(member):
     if member.bot:
         guild = member.guild
-        try:
-            async for entry in guild.audit_logs(limit=10, action=discord.AuditLogAction.bot_add):
-                adder = entry.user
-                if adder.id not in WHITELIST:
-                    await member.ban(reason="Bot agregado sin whitelist")
-                    await enact_ban(guild, adder.id, "Intentó agregar bot sin whitelist")
-                break
-        except Exception as e:
-            print(f"[ERROR BOT] {e}")
+        async for entry in guild.audit_logs(limit=10, action=discord.AuditLogAction.bot_add):
+            if entry.user.id not in WHITELIST:
+                await member.ban(reason="Bot agregado sin whitelist")
+                await enact_ban(guild, entry.user.id, "Agregó bot sin whitelist")
+            break
 
 # -----------------------
 # ADMIN ELEVATION
 # -----------------------
 @bot.event
 async def on_member_update(before, after):
-    if before.guild_permissions.administrator != after.guild_permissions.administrator:
-        if after.guild_permissions.administrator:
-            if after.id not in WHITELIST:
-                await enact_ban(after.guild, after.id, "Elevó admin sin whitelist")
+    if not before.guild_permissions.administrator and after.guild_permissions.administrator:
+        if after.id not in WHITELIST:
+            await enact_ban(after.guild, after.id, "Elevó admin sin whitelist")
 
 # =======================
 # COMANDOS WHITELIST
 # =======================
-@bot.command(name='wl_add')
+@bot.command()
 async def wl_add(ctx, user: discord.User):
     if not is_owner(ctx):
-        return await ctx.send("❌ Solo el dueño puede usar este comando.")
+        return await ctx.send("❌ Solo el dueño.")
     WHITELIST.add(user.id)
-    await ctx.send(f"✅ `{user}` agregado a la whitelist.")
+    await ctx.send(f"✅ {user} agregado.")
 
-@bot.command(name='wl_remove')
+@bot.command()
 async def wl_remove(ctx, user: discord.User):
     if not is_owner(ctx):
-        return await ctx.send("❌ Solo el dueño puede usar este comando.")
+        return await ctx.send("❌ Solo el dueño.")
     WHITELIST.discard(user.id)
-    await ctx.send(f"✅ `{user}` eliminado de la whitelist.")
+    await ctx.send(f"❌ {user} eliminado.")
 
-@bot.command(name='wl_list')
+@bot.command()
 async def wl_list(ctx):
     if not is_owner(ctx):
-        return await ctx.send("❌ Solo el dueño puede usar este comando.")
-    if WHITELIST:
-        await ctx.send("📋 Whitelist actual:\n" + "\n".join([f"<@{uid}> (`{uid}`)" for uid in WHITELIST]))
-    else:
-        await ctx.send("La whitelist está vacía.")
+        return await ctx.send("❌ Solo el dueño.")
+    await ctx.send(
+        "📋 Whitelist:\n" + "\n".join(f"<@{uid}>" for uid in WHITELIST)
+    )
 
 # =======================
 # EJECUTAR BOT
 # =======================
-bot.run("MTQ2ODgwMDUyMjY1MDc4Mzc3NA.GkKwBd.KKEW8kgkLWA0-op7_EAAtOOlVXl4epE4wHjCFU")
+bot.run(TOKEN)
